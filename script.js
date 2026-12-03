@@ -2,7 +2,7 @@ let map;
 let userLocation = { lat: 17.3850, lng: 78.4867 }; // default: Hyderabad
 let restaurants = [];
 let markers = [];
-let visibleCount = 10;
+let visibleCount = 50;
 let favorites = JSON.parse(localStorage.getItem("favorites") || "[]");
 
 const FOOD_IMAGES = {
@@ -63,22 +63,43 @@ function setStatus(msg) {
 }
 
 /* ---------- REAL RESTAURANTS (OpenStreetMap / Overpass) ---------- */
-async function loadRestaurants() {
-    setStatus("Finding restaurants near you...");
+const OVERPASS_SERVERS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter"
+];
+
+async function fetchOverpass(radius) {
     const query = `
         [out:json][timeout:25];
-        (
-          node["amenity"~"restaurant|fast_food|cafe"]["name"](around:2000,${userLocation.lat},${userLocation.lng});
-        );
-        out body 80;`;
+        node["amenity"~"restaurant|fast_food|cafe"]["name"](around:${radius},${userLocation.lat},${userLocation.lng});
+        out body 200;`;
+
+    let lastErr;
+    for (const url of OVERPASS_SERVERS) {
+        try {
+            const res = await fetch(url, {
+                method: "POST",
+                body: "data=" + encodeURIComponent(query)
+            });
+            if (!res.ok) throw new Error("Overpass error " + res.status);
+            return await res.json();
+        } catch (err) {
+            lastErr = err;
+        }
+    }
+    throw lastErr;
+}
+
+async function loadRestaurants() {
+    setStatus("Finding restaurants near you...");
 
     try {
-        const res = await fetch("https://overpass-api.de/api/interpreter", {
-            method: "POST",
-            body: "data=" + encodeURIComponent(query)
-        });
-        if (!res.ok) throw new Error("Overpass error " + res.status);
-        const data = await res.json();
+        // widen the search until at least 50 places are found
+        let data, radius;
+        for (radius of [2000, 4000, 8000]) {
+            data = await fetchOverpass(radius);
+            if (data.elements.length >= 50) break;
+        }
 
         restaurants = data.elements.map(e => {
             const t = e.tags || {};
@@ -98,14 +119,14 @@ async function loadRestaurants() {
         }).sort((a, b) => a.distance - b.distance);
 
         if (restaurants.length === 0) throw new Error("No results");
-        setStatus(`Found ${restaurants.length} places within 2 km (data: OpenStreetMap)`);
+        setStatus(`Found ${restaurants.length} places within ${radius / 1000} km, closest first (data: OpenStreetMap)`);
     } catch (err) {
         console.warn(err);
         setStatus("Could not load live data. Showing sample restaurants.");
         restaurants = sampleRestaurants();
     }
 
-    visibleCount = 10;
+    visibleCount = 50;
     render();
 }
 
@@ -201,12 +222,12 @@ function focusOnMap(i) {
 }
 
 function loadMore() {
-    visibleCount += 10;
+    visibleCount += 25;
     render();
 }
 
 function searchRestaurants() {
-    visibleCount = 10;
+    visibleCount = 50;
     render();
 }
 
